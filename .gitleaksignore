@@ -1,0 +1,3 @@
+# Example token in an @actions/core doc comment, bundled into dist.
+dist/index.js:generic-api-key:32289
+c6b410f83f05c9cac5fba3446e2618784f1174fb:dist/index.js:generic-api-key:267
