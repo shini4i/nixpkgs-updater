@@ -38679,6 +38679,6 @@ function handleError(error) {
 // Run the action
 void run();
 
-export { handleError };
+export { handleError, run };
 
 //# sourceMappingURL=index.js.map

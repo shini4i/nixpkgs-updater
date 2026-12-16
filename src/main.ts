@@ -26,7 +26,7 @@ import {
  * Main entry point for the nixpkgs-updater action.
  * Orchestrates the entire update workflow.
  */
-async function run(): Promise<void> {
+export async function run(): Promise<void> {
   let repoPath: string | undefined;
 
   try {
