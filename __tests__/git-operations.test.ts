@@ -234,6 +234,21 @@ describe('createBranch', () => {
     );
   });
 
+  it('throws GitOperationError and skips checkout when set-branches fails', async () => {
+    mockExec
+      .mockResolvedValueOnce(0) // baseBranch fetch
+      .mockResolvedValueOnce(0) // update branch fetch
+      .mockRejectedValueOnce(new Error('set-branches failed'));
+
+    const promise = createBranch('/tmp/repo', 'bad-branch');
+    await expect(promise).rejects.toThrow(GitOperationError);
+    expect(mockExec).not.toHaveBeenCalledWith(
+      'git',
+      expect.arrayContaining(['checkout']),
+      expect.anything()
+    );
+  });
+
   it('throws GitOperationError when checkout fails', async () => {
     mockExec
       .mockResolvedValueOnce(0) // baseBranch fetch
