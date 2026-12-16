@@ -197,6 +197,7 @@ describe('createBranch', () => {
     mockExec
       .mockResolvedValueOnce(0) // baseBranch fetch
       .mockResolvedValueOnce(1) // update branch fetch fails (branch is new)
+      .mockResolvedValueOnce(0) // set-branches
       .mockResolvedValueOnce(0); // checkout -B succeeds
 
     await expect(createBranch('/tmp/repo', 'new-branch')).resolves.toBeUndefined();
@@ -237,6 +238,7 @@ describe('createBranch', () => {
     mockExec
       .mockResolvedValueOnce(0) // baseBranch fetch
       .mockResolvedValueOnce(0) // update branch fetch
+      .mockResolvedValueOnce(0) // set-branches
       .mockRejectedValueOnce(new Error('checkout failed'));
 
     const promise = createBranch('/tmp/repo', 'bad-branch');
@@ -247,6 +249,7 @@ describe('createBranch', () => {
     mockExec
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(0)
       .mockRejectedValueOnce(new Error('checkout failed'));
 
     const promise = createBranch('/tmp/repo', 'bad-branch');
@@ -255,6 +258,7 @@ describe('createBranch', () => {
 
   it('handles non-Error exceptions during checkout', async () => {
     mockExec
+      .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0)
       .mockRejectedValueOnce('string error');
