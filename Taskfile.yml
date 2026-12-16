@@ -57,19 +57,19 @@ tasks:
       - npm run all
 
   bump:patch:
-    desc: Bump patch version (x.x.X)
+    desc: Bump patch version (x.x.X), update the changelog, commit and tag
     cmds:
-      - npm version patch
+      - bump-my-version bump patch
 
   bump:minor:
-    desc: Bump minor version (x.X.0)
+    desc: Bump minor version (x.X.0), update the changelog, commit and tag
     cmds:
-      - npm version minor
+      - bump-my-version bump minor
 
   bump:major:
-    desc: Bump major version (X.0.0)
+    desc: Bump major version (X.0.0), update the changelog, commit and tag
     cmds:
-      - npm version major
+      - bump-my-version bump major
 
   release:
     desc: Push tags to trigger release workflow

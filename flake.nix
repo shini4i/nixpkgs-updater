@@ -25,6 +25,9 @@
 
             # Task runner
             go-task
+
+            # Version bumps and release tags
+            bump-my-version
           ];
 
           shellHook = ''
