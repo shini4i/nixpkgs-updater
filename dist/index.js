@@ -33139,6 +33139,7 @@ function updateNixFile(content, updates, options = {}) {
 
 
 
+
 /**
  * Type guard to validate if an object is a valid prefetch result with a hash field.
  *
@@ -33151,6 +33152,49 @@ function isPrefetchResult(obj) {
     }
     const record = obj;
     return typeof record.hash === 'string' && record.hash !== '';
+}
+/**
+ * Runs a command, retrying transient network failures.
+ *
+ * @param command - The executable to run
+ * @param args - Arguments for the executable
+ * @param options - `cwd` sets the working directory; `name` labels the command in errors and logs
+ * @returns The command's stdout
+ * @throws Error with the relevant stderr lines if the command exits with a non-zero code
+ */
+async function runCommand(command, args, { cwd, name = command } = {}) {
+    return withRetry(async () => {
+        let stdout = '';
+        let stderr = '';
+        const options = {
+            ...(cwd !== undefined && { cwd }),
+            listeners: {
+                stdout: (data) => {
+                    stdout += data.toString();
+                },
+                stderr: (data) => {
+                    stderr += data.toString();
+                },
+            },
+            ignoreReturnCode: true,
+        };
+        const exitCode = await exec(command, args, options);
+        if (exitCode !== 0) {
+            // Extract the last meaningful lines from stderr (skip download progress)
+            const stderrLines = stderr.split('\n');
+            const errorLines = stderrLines
+                .filter((line) => /error|failed|unable/i.test(line))
+                .slice(-5)
+                .join('\n');
+            const errorMessage = errorLines || stderrLines.slice(-10).join('\n');
+            throw new Error(`${name} failed with exit code ${String(exitCode)}: ${errorMessage}`);
+        }
+        return stdout;
+    }, {
+        maxAttempts: 3,
+        operationName: name,
+        shouldRetry: isTransientError,
+    });
 }
 /**
  * Fetches the SHA256 hash of a GitHub repository at a specific revision
@@ -33186,37 +33230,7 @@ async function fetchHash(owner, repo, rev) {
         warning(`nix profile add reported issues (exit code ${String(installExitCode)}): ${stderrMessage}`);
     }
     core_debug('Running nix-prefetch-github');
-    const result = await withRetry(async () => {
-        let stdout = '';
-        let stderr = '';
-        const options = {
-            listeners: {
-                stdout: (data) => {
-                    stdout += data.toString();
-                },
-                stderr: (data) => {
-                    stderr += data.toString();
-                },
-            },
-            ignoreReturnCode: true,
-        };
-        const exitCode = await exec('nix-prefetch-github', [owner, repo, '--rev', rev], options);
-        if (exitCode !== 0) {
-            // Extract the last meaningful lines from stderr (skip download progress)
-            const stderrLines = stderr.split('\n');
-            const errorLines = stderrLines
-                .filter((line) => /error|failed|unable/i.test(line))
-                .slice(-5)
-                .join('\n');
-            const errorMessage = errorLines || stderrLines.slice(-10).join('\n');
-            throw new Error(`nix-prefetch-github failed with exit code ${String(exitCode)}: ${errorMessage}`);
-        }
-        return stdout;
-    }, {
-        maxAttempts: 3,
-        operationName: 'nix-prefetch-github',
-        shouldRetry: isTransientError,
-    });
+    const result = await runCommand('nix-prefetch-github', [owner, repo, '--rev', rev]);
     core_debug('Parsing nix-prefetch-github output');
     let parsed;
     try {
@@ -33231,6 +33245,30 @@ async function fetchHash(owner, repo, rev) {
     }
     core_debug(`Successfully fetched hash: ${parsed.hash.substring(0, 20)}...`);
     return parsed.hash;
+}
+/**
+ * Recalculates the vendorHash of a Go package with nix-update, which builds only
+ * the package's Go modules. Expects version, rev and source hash to be updated already.
+ *
+ * A failure is reported as a warning and leaves the Nix file as it was, so the
+ * version bump can still be proposed with a manual vendorHash step.
+ *
+ * @param repoPath - Path to the target repository, which must be a flake
+ * @param nixFilePath - Path to the package's Nix file
+ * @param packageName - Name of the package in the flake's `packages` output
+ * @returns True if nix-update succeeded, false if vendorHash needs a manual check
+ */
+async function refreshVendorHash(repoPath, nixFilePath, packageName) {
+    const originalContent = await __WEBPACK_EXTERNAL_MODULE_fs_promises_f8dae9d1_readFile__(nixFilePath, 'utf-8');
+    try {
+        await runCommand('nix', ['run', 'nixpkgs#nix-update', '--', '--flake', packageName, '--version=skip'], { cwd: repoPath, name: 'nix-update' });
+        return true;
+    }
+    catch (error) {
+        warning(`Could not recalculate vendorHash: ${error instanceof Error ? error.message : String(error)}`);
+        await __WEBPACK_EXTERNAL_MODULE_fs_promises_f8dae9d1_writeFile__(nixFilePath, originalContent);
+        return false;
+    }
 }
 
 ;// ./node_modules/@actions/github/lib/context.js
@@ -38332,6 +38370,9 @@ function generatePRBody(packageName, version, options = {}) {
         changes.push('- Updated `rev` field');
     }
     changes.push('- Updated source `hash`');
+    if (options.vendorHashUpdated === true) {
+        changes.push('- Recalculated `vendorHash`');
+    }
     let body = `## Summary
 
 - Updates \`${packageName}\` to version \`${version}\`
@@ -38341,11 +38382,11 @@ function generatePRBody(packageName, version, options = {}) {
 
 ${changes.join('\n')}
 `;
-    if (options.hasVendorHash === true) {
+    if (options.hasVendorHash === true && options.vendorHashUpdated !== true) {
         body += `
 ## ⚠️ Action Required: vendorHash
 
-This package uses \`buildGoModule\` with a \`vendorHash\`. The \`vendorHash\` was **not** updated automatically because it cannot be pre-calculated.
+This package uses \`buildGoModule\` with a \`vendorHash\`. The \`vendorHash\` was **not** updated because recalculating it failed. See the workflow log for the reason.
 
 **If Go dependencies have changed**, you need to update it manually:
 
@@ -38516,7 +38557,11 @@ async function run() {
         info(`Cloning repository: ${inputs.targetRepo}`);
         repoPath = await cloneRepository(inputs.targetRepo, inputs.githubToken);
         info(`Repository cloned to: ${repoPath}`);
-        // Step 3: Read and parse the Nix file
+        // Step 3: Create the update branch, so later steps evaluate the base branch
+        const branchName = formatBranchName(inputs.packageName);
+        info(`Creating branch: ${branchName}`);
+        await createBranch(repoPath, branchName, inputs.baseBranch);
+        // Step 4: Read and parse the Nix file
         const nixFilePath = __WEBPACK_EXTERNAL_MODULE_path_join__(repoPath, 'pkgs', inputs.packageName, 'default.nix');
         info(`Reading Nix file: ${nixFilePath}`);
         let nixContent;
@@ -38533,9 +38578,9 @@ async function run() {
             info('Detected rev uses ${version} interpolation - will skip rev update');
         }
         if (nixData.hasVendorHash) {
-            info('Detected vendorHash (buildGoModule) - manual update may be required');
+            info('Detected vendorHash (buildGoModule) - will recalculate it');
         }
-        // Step 4: Fetch new hash using nix-prefetch-github
+        // Step 5: Fetch new hash using nix-prefetch-github
         info(`Fetching hash for ${nixData.owner}/${nixData.repo} at ${inputs.version}`);
         let newHash;
         try {
@@ -38545,7 +38590,7 @@ async function run() {
             throw new NixPrefetchError(`Failed to fetch hash: ${error instanceof Error ? error.message : String(error)}`);
         }
         info(`New hash: ${newHash}`);
-        // Step 5: Update the Nix file
+        // Step 6: Update the Nix file
         const cleanVersion = stripVersionPrefix(inputs.version);
         core_debug(`Clean version (without prefix): ${cleanVersion}`);
         const updatedContent = updateNixFile(nixContent, {
@@ -38555,25 +38600,27 @@ async function run() {
         }, { skipRevUpdate: nixData.revUsesVersion });
         await __WEBPACK_EXTERNAL_MODULE_fs_promises_f8dae9d1_writeFile__(nixFilePath, updatedContent);
         info(`Updated Nix file with version ${cleanVersion}`);
-        // Step 6: Create branch, commit, and push
-        const branchName = formatBranchName(inputs.packageName);
-        info(`Creating branch: ${branchName}`);
-        await createBranch(repoPath, branchName, inputs.baseBranch);
+        const vendorHashUpdated = nixData.hasVendorHash && (await refreshVendorHash(repoPath, nixFilePath, inputs.packageName));
+        // Step 7: Commit and push
         // Build commit message based on what was updated
         const commitChanges = [`- Updated version to ${cleanVersion}`];
         if (!nixData.revUsesVersion) {
             commitChanges.push(`- Updated rev to ${inputs.version}`);
         }
         commitChanges.push('- Updated hash');
+        if (vendorHashUpdated) {
+            commitChanges.push('- Recalculated vendorHash');
+        }
         const commitMessage = `chore(${inputs.packageName}): bump version to ${cleanVersion}
 
 ${commitChanges.join('\n')}`;
         await commitAndPush(repoPath, branchName, commitMessage);
         info(`Changes pushed to branch: ${branchName}`);
-        // Step 7: Create or update PR
+        // Step 8: Create or update PR
         info('Creating/updating pull request...');
         const pr = await createOrUpdatePR(inputs.targetRepo, inputs.githubToken, branchName, inputs.packageName, cleanVersion, inputs.baseBranch, {
             hasVendorHash: nixData.hasVendorHash,
+            vendorHashUpdated,
             revUsesVersion: nixData.revUsesVersion,
         });
         // Set outputs
@@ -38632,6 +38679,6 @@ function handleError(error) {
 // Run the action
 void run();
 
-export { handleError };
+export { handleError, run };
 
 //# sourceMappingURL=index.js.map

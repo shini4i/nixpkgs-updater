@@ -5,6 +5,8 @@ import type { PRResult } from './types.js';
 export interface PROptions {
     /** Whether the package has a vendorHash field (buildGoModule) */
     hasVendorHash?: boolean;
+    /** Whether vendorHash was recalculated; if not, the PR asks for a manual check */
+    vendorHashUpdated?: boolean;
     /** Whether rev uses ${version} interpolation */
     revUsesVersion?: boolean;
 }

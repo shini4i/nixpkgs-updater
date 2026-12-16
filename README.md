@@ -10,7 +10,7 @@ A GitHub Action that automates updating Nix packages in a centralized repository
 
 - Automatically updates `version`, `rev`, and hash fields in Nix package files
 - Supports both modern `hash` (SRI format) and legacy `sha256` fields
-- Supports `buildGoModule` packages with `vendorHash`
+- Recalculates `vendorHash` for `buildGoModule` packages
 - Handles `rev = "v${version}"` pattern (Nix interpolation)
 - Creates or updates pull requests with version bumps
 - Uses `nix-prefetch-github` for accurate hash calculation
@@ -153,18 +153,11 @@ buildGoModule rec {
 When the `rev` field uses Nix interpolation (e.g., `"v${version}"`), the action will skip updating the `rev` field since it automatically updates when the `version` changes.
 
 **`vendorHash` field:**
-The `vendorHash` cannot be pre-calculated without running `nix build`. When the action detects a `vendorHash` field, it will:
-- Update `version` and source `hash` as normal
-- **Not** modify the `vendorHash`
-- Add a warning in the PR description with manual update instructions
+After updating `version` and the source `hash`, the action recalculates `vendorHash` with [`nix-update`](https://github.com/Mic92/nix-update). This downloads the Go modules but does not compile the package.
 
-If Go dependencies have changed in the new version, you'll need to update `vendorHash` manually:
-1. Set `vendorHash = "";` or `vendorHash = lib.fakeHash;`
-2. Run `nix build .#<package-name>`
-3. Copy the correct hash from the error message
-4. Update `vendorHash` with the correct value
+The target repository must be a flake that exposes the package as `packages.<system>.<package-name>` for the runner's system.
 
-If dependencies haven't changed, the existing `vendorHash` should still work.
+If the recalculation fails, the action logs a warning, keeps the old `vendorHash`, and still opens the PR with manual update instructions.
 
 ## PR Behavior
 

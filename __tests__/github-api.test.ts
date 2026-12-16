@@ -265,6 +265,25 @@ describe('createOrUpdatePR', () => {
     );
   });
 
+  it('lists vendorHash as a change instead of a manual step when it was updated', async () => {
+    mockListPulls.mockResolvedValue({ data: [] });
+    mockCreatePull.mockResolvedValue({
+      data: {
+        html_url: 'https://github.com/owner/repo/pull/1',
+        number: 1,
+      },
+    });
+
+    await createOrUpdatePR('owner/repo', 'token', 'branch', 'go-package', '1.0.0', 'main', {
+      hasVendorHash: true,
+      vendorHashUpdated: true,
+    });
+
+    const callArg = mockCreatePull.mock.calls[0]?.[0] as { body?: string } | undefined;
+    expect(callArg?.body).toContain('- Recalculated `vendorHash`');
+    expect(callArg?.body).not.toContain('Action Required');
+  });
+
   it('handles both hasVendorHash and revUsesVersion options', async () => {
     mockListPulls.mockResolvedValue({ data: [] });
     mockCreatePull.mockResolvedValue({
