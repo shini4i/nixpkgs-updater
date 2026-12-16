@@ -1,5 +1,8 @@
-import { jest, describe, it, expect, beforeEach } from '@jest/globals';
+import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import type * as execModule from '@actions/exec';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
 
 // Mock @actions/exec before importing the module under test
 const mockExec = jest.fn<typeof execModule.exec>();
@@ -16,7 +19,7 @@ jest.unstable_mockModule('@actions/core', () => ({
 }));
 
 // Import after mocking
-const { fetchHash } = await import('../src/nix-prefetch.js');
+const { fetchHash, refreshVendorHash } = await import('../src/nix-prefetch.js');
 
 describe('fetchHash', () => {
   beforeEach(() => {
@@ -438,5 +441,61 @@ describe('fetchHash', () => {
     await fetchHash('owner', 'repo', 'v1.0.0');
 
     expect(mockDebug).toHaveBeenCalledWith(expect.stringContaining('Fetching hash'));
+  });
+});
+
+describe('refreshVendorHash', () => {
+  const bumpedContent = 'version = "1.0.0"; vendorHash = "sha256-OLD=";';
+  let repoPath: string;
+  let nixFilePath: string;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    repoPath = await fs.mkdtemp(path.join(os.tmpdir(), 'refresh-vendor-hash-'));
+    nixFilePath = path.join(repoPath, 'default.nix');
+    await fs.writeFile(nixFilePath, bumpedContent);
+  });
+
+  afterEach(async () => {
+    await fs.rm(repoPath, { recursive: true, force: true });
+  });
+
+  it('runs nix-update in hash-only mode inside the target repository', async () => {
+    mockExec.mockResolvedValue(0);
+
+    await expect(refreshVendorHash(repoPath, nixFilePath, 'go-package')).resolves.toBe(true);
+
+    expect(mockExec).toHaveBeenCalledTimes(1);
+    expect(mockExec).toHaveBeenCalledWith(
+      'nix',
+      ['run', 'nixpkgs#nix-update', '--', '--flake', 'go-package', '--version=skip'],
+      expect.objectContaining({ cwd: repoPath, ignoreReturnCode: true })
+    );
+    expect(mockWarning).not.toHaveBeenCalled();
+  });
+
+  it('keeps the changes nix-update made on success', async () => {
+    const refreshedContent = bumpedContent.replace('OLD', 'NEW');
+    mockExec.mockImplementation(async () => {
+      await fs.writeFile(nixFilePath, refreshedContent);
+      return 0;
+    });
+
+    await refreshVendorHash(repoPath, nixFilePath, 'go-package');
+
+    await expect(fs.readFile(nixFilePath, 'utf-8')).resolves.toBe(refreshedContent);
+  });
+
+  it('warns, restores the file and returns false when nix-update fails', async () => {
+    mockExec.mockImplementation(async (_cmd, _args, options) => {
+      await fs.writeFile(nixFilePath, 'partially updated');
+      options?.listeners?.stderr?.(Buffer.from('error: attribute missing'));
+      return 1;
+    });
+
+    await expect(refreshVendorHash(repoPath, nixFilePath, 'go-package')).resolves.toBe(false);
+
+    await expect(fs.readFile(nixFilePath, 'utf-8')).resolves.toBe(bumpedContent);
+    expect(mockWarning).toHaveBeenCalledWith(expect.stringContaining('error: attribute missing'));
   });
 });

@@ -11,6 +11,8 @@ import { withRetry, isTransientError } from './utils.js';
 export interface PROptions {
   /** Whether the package has a vendorHash field (buildGoModule) */
   hasVendorHash?: boolean;
+  /** Whether vendorHash was recalculated; if not, the PR asks for a manual check */
+  vendorHashUpdated?: boolean;
   /** Whether rev uses ${version} interpolation */
   revUsesVersion?: boolean;
 }
@@ -32,6 +34,10 @@ function generatePRBody(packageName: string, version: string, options: PROptions
 
   changes.push('- Updated source `hash`');
 
+  if (options.vendorHashUpdated === true) {
+    changes.push('- Recalculated `vendorHash`');
+  }
+
   let body = `## Summary
 
 - Updates \`${packageName}\` to version \`${version}\`
@@ -42,11 +48,11 @@ function generatePRBody(packageName: string, version: string, options: PROptions
 ${changes.join('\n')}
 `;
 
-  if (options.hasVendorHash === true) {
+  if (options.hasVendorHash === true && options.vendorHashUpdated !== true) {
     body += `
 ## ⚠️ Action Required: vendorHash
 
-This package uses \`buildGoModule\` with a \`vendorHash\`. The \`vendorHash\` was **not** updated automatically because it cannot be pre-calculated.
+This package uses \`buildGoModule\` with a \`vendorHash\`. The \`vendorHash\` was **not** updated because recalculating it failed. See the workflow log for the reason.
 
 **If Go dependencies have changed**, you need to update it manually:
 

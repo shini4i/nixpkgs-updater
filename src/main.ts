@@ -10,7 +10,7 @@ import {
   cleanupRepository,
 } from './git-operations.js';
 import { parseNixFile, updateNixFile } from './nix-file-parser.js';
-import { fetchHash } from './nix-prefetch.js';
+import { fetchHash, refreshVendorHash } from './nix-prefetch.js';
 import { createOrUpdatePR } from './github-api.js';
 import { stripVersionPrefix, formatBranchName } from './version-utils.js';
 import {
@@ -41,7 +41,12 @@ async function run(): Promise<void> {
     repoPath = await cloneRepository(inputs.targetRepo, inputs.githubToken);
     core.info(`Repository cloned to: ${repoPath}`);
 
-    // Step 3: Read and parse the Nix file
+    // Step 3: Create the update branch, so later steps evaluate the base branch
+    const branchName = formatBranchName(inputs.packageName);
+    core.info(`Creating branch: ${branchName}`);
+    await createBranch(repoPath, branchName, inputs.baseBranch);
+
+    // Step 4: Read and parse the Nix file
     const nixFilePath = path.join(repoPath, 'pkgs', inputs.packageName, 'default.nix');
     core.info(`Reading Nix file: ${nixFilePath}`);
 
@@ -64,10 +69,10 @@ async function run(): Promise<void> {
       core.info('Detected rev uses ${version} interpolation - will skip rev update');
     }
     if (nixData.hasVendorHash) {
-      core.info('Detected vendorHash (buildGoModule) - manual update may be required');
+      core.info('Detected vendorHash (buildGoModule) - will recalculate it');
     }
 
-    // Step 4: Fetch new hash using nix-prefetch-github
+    // Step 5: Fetch new hash using nix-prefetch-github
     core.info(`Fetching hash for ${nixData.owner}/${nixData.repo} at ${inputs.version}`);
     let newHash: string;
     try {
@@ -79,7 +84,7 @@ async function run(): Promise<void> {
     }
     core.info(`New hash: ${newHash}`);
 
-    // Step 5: Update the Nix file
+    // Step 6: Update the Nix file
     const cleanVersion = stripVersionPrefix(inputs.version);
     core.debug(`Clean version (without prefix): ${cleanVersion}`);
     const updatedContent = updateNixFile(
@@ -95,17 +100,19 @@ async function run(): Promise<void> {
     await fs.writeFile(nixFilePath, updatedContent);
     core.info(`Updated Nix file with version ${cleanVersion}`);
 
-    // Step 6: Create branch, commit, and push
-    const branchName = formatBranchName(inputs.packageName);
-    core.info(`Creating branch: ${branchName}`);
-    await createBranch(repoPath, branchName, inputs.baseBranch);
+    const vendorHashUpdated =
+      nixData.hasVendorHash && (await refreshVendorHash(repoPath, nixFilePath, inputs.packageName));
 
+    // Step 7: Commit and push
     // Build commit message based on what was updated
     const commitChanges = [`- Updated version to ${cleanVersion}`];
     if (!nixData.revUsesVersion) {
       commitChanges.push(`- Updated rev to ${inputs.version}`);
     }
     commitChanges.push('- Updated hash');
+    if (vendorHashUpdated) {
+      commitChanges.push('- Recalculated vendorHash');
+    }
 
     const commitMessage = `chore(${inputs.packageName}): bump version to ${cleanVersion}
 
@@ -114,7 +121,7 @@ ${commitChanges.join('\n')}`;
     await commitAndPush(repoPath, branchName, commitMessage);
     core.info(`Changes pushed to branch: ${branchName}`);
 
-    // Step 7: Create or update PR
+    // Step 8: Create or update PR
     core.info('Creating/updating pull request...');
     const pr = await createOrUpdatePR(
       inputs.targetRepo,
@@ -125,6 +132,7 @@ ${commitChanges.join('\n')}`;
       inputs.baseBranch,
       {
         hasVendorHash: nixData.hasVendorHash,
+        vendorHashUpdated,
         revUsesVersion: nixData.revUsesVersion,
       }
     );
